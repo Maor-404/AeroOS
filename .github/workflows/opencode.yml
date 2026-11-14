@@ -1,4 +1,4 @@
-name: OpenCode Issue & CI Auto-Fixer (Token-Minimal)
+name: OpenCode Issue & CI Auto-Fixer (Free & Token-Minimal)
 
 on:
   issue_comment:
@@ -47,19 +47,20 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Run OpenCode GitHub Action
+      - name: Run OpenCode GitHub Action (Free Model Default)
         uses: anomalyco/opencode/github@latest
         env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         with:
-          model: ${{ vars.OPENCODE_MODEL || 'anthropic/claude-haiku-4-5' }}
+          model: ${{ vars.OPENCODE_MODEL || 'openrouter/openrouter/free' }}
 
   # 2. Token-Minimal Automated Issue & CI Failure Fixer
   opencode-autofix:
-    name: OpenCode Auto-Fix (Minimal Context)
+    name: OpenCode Auto-Fix (Free & Minimal Context)
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'issues' && (github.event.action == 'opened' || github.event.label.name == 'opencode' || github.event.label.name == 'ai-fix')) ||
@@ -67,19 +68,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check for configured LLM API key
+      - name: Select free model & verify API key
         id: creds
         env:
-          K1: ${{ secrets.ANTHROPIC_API_KEY }}
-          K2: ${{ secrets.OPENAI_API_KEY }}
-          K3: ${{ secrets.GEMINI_API_KEY }}
-          K4: ${{ secrets.OPENROUTER_API_KEY }}
+          OVERRIDE_MODEL: ${{ vars.OPENCODE_MODEL }}
+          K_OR: ${{ secrets.OPENROUTER_API_KEY }}
+          K_OC: ${{ secrets.OPENCODE_API_KEY }}
+          K_GEM: ${{ secrets.GEMINI_API_KEY }}
+          K_ANT: ${{ secrets.ANTHROPIC_API_KEY }}
+          K_OAI: ${{ secrets.OPENAI_API_KEY }}
         run: |
-          if [ -n "${K1}${K2}${K3}${K4}" ]; then
+          if [ -n "${OVERRIDE_MODEL}" ]; then
+            MODEL="${OVERRIDE_MODEL}"
+          elif [ -n "${K_OR}" ]; then
+            MODEL="openrouter/openrouter/free"
+          elif [ -n "${K_OC}" ]; then
+            MODEL="opencode/deepseek-v4.1-flash-free"
+          elif [ -n "${K_GEM}" ]; then
+            MODEL="google/gemini-2.5-flash"
+          elif [ -n "${K_OAI}" ]; then
+            MODEL="openai/gpt-4o-mini"
+          elif [ -n "${K_ANT}" ]; then
+            MODEL="anthropic/claude-haiku-4-5"
+          else
+            MODEL=""
+          fi
+
+          if [ -n "${MODEL}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "model=${MODEL}" >> "$GITHUB_OUTPUT"
+            echo "Selected model: ${MODEL}"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Skipping OpenCode run: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY in repo secrets to enable automated AI fixes."
+            echo "::notice::Skipping OpenCode run: add a free OPENROUTER_API_KEY, OPENCODE_API_KEY, or GEMINI_API_KEY in repo Secrets to enable automated AI fixes."
           fi
 
       - name: Checkout repository (shallow)
@@ -121,11 +142,12 @@ jobs:
       - name: Install OpenCode CLI & apply minimal fix
         if: steps.creds.outputs.enabled == 'true'
         env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          MODEL: ${{ vars.OPENCODE_MODEL || 'anthropic/claude-haiku-4-5' }}
+          MODEL: ${{ steps.creds.outputs.model }}
         run: |
           npm install -g opencode-ai@latest
           opencode run --model "${MODEL}" "$(cat /tmp/opencode-prompt.txt)"
