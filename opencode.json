@@ -1,0 +1,34 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "auto": true,
+    "prune": true,
+    "buffer": "20%"
+  },
+  "watcher": {
+    "ignore": [
+      ".git/**",
+      "*.iso",
+      "*.squashfs",
+      "docs/assets/wallpapers/**",
+      "configs/wallpapers/**"
+    ]
+  },
+  "permission": {
+    "edit": "allow",
+    "write": "allow",
+    "bash": {
+      "bash -n *": "allow",
+      "shellcheck *": "allow",
+      "make *": "allow",
+      "rustc *": "allow",
+      "jq *": "allow",
+      "node -e *": "allow",
+      "git status*": "allow",
+      "git diff*": "allow",
+      "git grep*": "allow",
+      "sudo ./build-iso*": "deny",
+      "wget *": "deny"
+    }
+  }
+}

@@ -1,0 +1,151 @@
+name: OpenCode Issue & CI Auto-Fixer (Token-Minimal)
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  issues:
+    types: [opened, labeled]
+  workflow_run:
+    workflows: ["AeroOS CI Pipeline", "Build & Publish Pre-built AeroOS ISO"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Issue number to fix (optional)"
+        required: false
+        type: string
+      prompt:
+        description: "Short, targeted instruction for OpenCode"
+        required: false
+        type: string
+
+concurrency:
+  group: opencode-${{ github.event_name }}-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+  id-token: write
+
+jobs:
+  # 1. Interactive /oc or /opencode command on Issues & PRs
+  opencode-comment:
+    name: OpenCode (/oc comment handler)
+    if: >
+      (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') &&
+      (contains(github.event.comment.body, '/oc') || contains(github.event.comment.body, '/opencode'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository (shallow to save bandwidth & tokens)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Run OpenCode GitHub Action
+        uses: anomalyco/opencode/github@latest
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        with:
+          model: ${{ vars.OPENCODE_MODEL || 'anthropic/claude-haiku-4-5' }}
+
+  # 2. Token-Minimal Automated Issue & CI Failure Fixer
+  opencode-autofix:
+    name: OpenCode Auto-Fix (Minimal Context)
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && (github.event.action == 'opened' || github.event.label.name == 'opencode' || github.event.label.name == 'ai-fix')) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check for configured LLM API key
+        id: creds
+        env:
+          K1: ${{ secrets.ANTHROPIC_API_KEY }}
+          K2: ${{ secrets.OPENAI_API_KEY }}
+          K3: ${{ secrets.GEMINI_API_KEY }}
+          K4: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -n "${K1}${K2}${K3}${K4}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping OpenCode run: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY in repo secrets to enable automated AI fixes."
+          fi
+
+      - name: Checkout repository (shallow)
+        if: steps.creds.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Build compact, token-capped prompt (< 500 tokens)
+        if: steps.creds.outputs.enabled == 'true'
+        id: prompt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
+          CUSTOM_PROMPT: ${{ inputs.prompt }}
+          FAILED_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          {
+            echo "Fix the problem below with the smallest possible diff. Obey AGENTS.md token rules (use git grep + line slices; do not read whole large files)."
+            if [ -n "${CUSTOM_PROMPT}" ]; then
+              echo "Task: ${CUSTOM_PROMPT}"
+            fi
+            if [ -n "${ISSUE_NUM}" ]; then
+              echo "--- Issue #${ISSUE_NUM} ---"
+              gh issue view "${ISSUE_NUM}" --json title,body \
+                --jq '"Title: " + .title + "\nBody:\n" + (.body // "" | .[0:1200])'
+            fi
+            if [ "${EVENT_NAME}" = "workflow_run" ] && [ -n "${FAILED_RUN_ID}" ]; then
+              echo "--- Compact Failed CI Log (last 35 error lines only) ---"
+              gh run view "${FAILED_RUN_ID}" --log-failed 2>/dev/null \
+                | sed -E 's/^[^Z]+Z //' \
+                | grep -iE '(error|fail|err:|e:|w:|cannot|not found|exit code)' \
+                | tail -n 35 || true
+            fi
+          } > /tmp/opencode-prompt.txt
+          echo "Prompt size: $(wc -c < /tmp/opencode-prompt.txt) bytes"
+
+      - name: Install OpenCode CLI & apply minimal fix
+        if: steps.creds.outputs.enabled == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MODEL: ${{ vars.OPENCODE_MODEL || 'anthropic/claude-haiku-4-5' }}
+        run: |
+          npm install -g opencode-ai@latest
+          opencode run --model "${MODEL}" "$(cat /tmp/opencode-prompt.txt)"
+
+      - name: Verify changes & open Pull Request if modified
+        if: steps.creds.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "No file changes produced."
+            exit 0
+          fi
+          bash -n aero-setup.sh build-iso.sh build-iso-wsl1.sh aero-theme aero-power
+          BRANCH="opencode/fix-${ISSUE_NUM:-ci-${GITHUB_RUN_ID}}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${BRANCH}"
+          git add -A
+          git commit -m "fix: automated OpenCode fix (${ISSUE_NUM:+Issue #}${ISSUE_NUM:-CI})"
+          git push -u origin "${BRANCH}" --force
+          gh pr create --fill --head "${BRANCH}" --base main || true

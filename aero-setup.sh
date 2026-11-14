@@ -73,8 +73,10 @@ if url_exists "${WINEHQ_SOURCES}"; then
     echo "[+] Adding WineHQ repository..."
     mkdir -p /etc/apt/keyrings
     chmod 755 /etc/apt/keyrings
-    wget -qO /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key
+    wget -qO- https://dl.winehq.org/wine-builds/winehq.key | gpg --dearmor > /etc/apt/keyrings/winehq-archive.gpg
+    chmod 644 /etc/apt/keyrings/winehq-archive.gpg
     wget -qNP /etc/apt/sources.list.d/ "${WINEHQ_SOURCES}"
+    sed -i 's/winehq-archive\.key/winehq-archive.gpg/g' "/etc/apt/sources.list.d/winehq-${CODENAME}.sources"
     WINE_PKG="winehq-stable"
 else
     echo "[!] WineHQ not available for ${CODENAME}; using archive Wine."
